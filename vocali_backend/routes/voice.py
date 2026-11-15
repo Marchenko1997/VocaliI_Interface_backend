@@ -1,10 +1,34 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
+from pydantic import BaseModel
+from ..models import User
+from ..rate_limit import check_rate_limit
+from ..security import require_user
 from ..services.whisper_service import transcribe_audio
+from ..services.vocali_agent import run_agent
 
 router = APIRouter()
 
+AGENT_LIMIT_PER_MINUTE = 20
+TRANSCRIBE_LIMIT_PER_MINUTE = 30
+
+
+class AgentRequest(BaseModel):
+    text: str
+
+
+@router.post("/agent")
+async def voice_agent(request: AgentRequest, user: User = Depends(require_user)):
+    """Turn a free-form voice phrase into a list of app actions."""
+    check_rate_limit(f"agent:{user.id}", AGENT_LIMIT_PER_MINUTE)
+    return {"actions": await run_agent(request.text)}
+
+
 @router.post("/transcribe")
-async def transcribe_voice_command(audio: UploadFile = File(...)):
+async def transcribe_voice_command(
+    audio: UploadFile = File(...),
+    user: User = Depends(require_user),
+):
+    check_rate_limit(f"transcribe:{user.id}", TRANSCRIBE_LIMIT_PER_MINUTE)
     audio_bytes = await audio.read()
 
     if len(audio_bytes) < 5000:
