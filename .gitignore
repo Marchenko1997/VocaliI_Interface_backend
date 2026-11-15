@@ -5,3 +5,4 @@ venv/
 uploads/
 .env.docker
 vocali-key.pem
+__pycache__/
