@@ -1,6 +1,6 @@
 # Vocali Backend
 
-REST API for the Vocali audio platform -- handles user authentication, audio file management, and Spotify track search. Built with FastAPI and PostgreSQL.
+REST API for the Vocali audio platform -- handles user authentication, audio file management, Spotify track search, voice command transcription, and an AI voice agent. Built with FastAPI and PostgreSQL.
 
 ## Features
 
@@ -10,6 +10,9 @@ REST API for the Vocali audio platform -- handles user authentication, audio fil
 - **Audio management** -- upload, list (paginated), delete audio files per user
 - **Spotify integration** -- search tracks via Spotify Web API (client credentials)
 - **AI playlist generation** -- natural language prompt to curated Spotify track list via OpenRouter
+- **Voice transcription** -- short audio chunks to text via Groq Whisper (`whisper-large-v3`)
+- **AI voice agent** -- free-form voice phrase to a list of app actions via LLM tool calling
+- **Protected AI routes** -- voice and AI endpoints require a bearer token and are rate limited per user
 - **Async everywhere** -- async database access with SQLAlchemy + asyncpg
 
 ## Tech Stack
@@ -25,8 +28,10 @@ REST API for the Vocali audio platform -- handles user authentication, audio fil
 | Validation | Pydantic v2 |
 | Email | Brevo API (sib-api-v3-sdk) + Jinja2 templates |
 | Spotify | httpx (async HTTP client) |
-| AI | OpenRouter API (openai/gpt-oss-120b) |
+| AI | OpenRouter API (openai/gpt-oss-120b), tool calling for the voice agent |
+| Speech-to-text | Groq API (whisper-large-v3) |
 | Containerization | Docker + Docker Compose |
+| Hosting | Render (web service + PostgreSQL) |
 
 ## Project Structure
 
@@ -37,22 +42,27 @@ vocali_backend/
   schemas.py           # Pydantic request/response schemas
   database.py          # Async engine and session factory
   auth_utils.py        # Password hashing, JWT creation, user helpers
-  security.py          # HTTPBearer dependency
+  security.py          # HTTPBearer and require_user dependency (401 on bad token)
+  rate_limit.py        # In-memory per-user rate limiter (429 when exceeded)
   routes/
     auth.py            # Auth endpoints (signup, signin, confirm, reset)
     audio.py           # Audio file endpoints (upload, list, delete)
-    spotify.py         # Spotify search endpoint
+    spotify.py         # Spotify search and artist image endpoints
     ai.py              # AI playlist generation endpoint
+    voice.py           # Voice transcription and voice agent endpoints
   services/
     email_service.py   # Brevo transactional email sender
     spotify_serv.py    # Spotify token caching and track search
     ai_service.py      # OpenRouter AI intent parsing
+    whisper_service.py # Groq Whisper transcription
+    vocali_agent.py    # Voice agent: tool definitions and tool-calling loop
   templates/
     confirmation.html  # Email verification template
     reset_password.html# Password reset template
 alembic/               # Database migration scripts
 Dockerfile             # Python 3.12-slim container
 docker.compose.yaml    # Backend + PostgreSQL services
+docker.compose.dev.yaml# Dev override: mounts source code and enables --reload
 ```
 
 ## Setup
@@ -99,7 +109,15 @@ The API is available at `http://localhost:8000`. Interactive docs at `http://loc
 docker compose -f docker.compose.yaml up --build
 ```
 
-This starts the backend on port `8000` and PostgreSQL on the default port.
+This starts the backend on port `8000` and a local PostgreSQL. The database port is not published to the host: the backend reaches it inside the compose network, so `DATABASE_URL` in `.env` must use the host `db` (e.g. `postgresql+asyncpg://postgres:<password>@db:5432/vocali_db`). Tables are created on startup.
+
+For development with auto-reload on file save:
+
+```bash
+docker compose -f docker.compose.yaml -f docker.compose.dev.yaml up --build
+```
+
+The dev override mounts `vocali_backend/` into the container and runs uvicorn with `--reload`. `WATCHFILES_FORCE_POLLING` is enabled because file change events do not reach the container on Windows. Rebuild (`--build`) only after changing `requirements.txt`.
 
 ## Environment Variables
 
@@ -114,7 +132,8 @@ This starts the backend on port `8000` and PostgreSQL on the default port.
 | `BREVO_SENDER_EMAIL` | Sender email address for outgoing emails |
 | `SPOTIFY_CLIENT_ID` | Spotify app client ID |
 | `SPOTIFY_CLIENT_SECRET` | Spotify app client secret |
-| `OPENROUTER_API_KEY` | OpenRouter API key for AI playlist generation |
+| `OPENROUTER_API_KEY` | OpenRouter API key for AI playlist generation and the voice agent |
+| `GROQ_API_KEY` | Groq API key for Whisper voice transcription |
 
 ## API Endpoints
 
@@ -144,6 +163,7 @@ This starts the backend on port `8000` and PostgreSQL on the default port.
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/spotify/search` | Search Spotify tracks by query |
+| GET | `/spotify/artist-image` | Get an artist image URL by Spotify artist `id` |
 
 ### AI Playlist (`/ai`)
 
@@ -157,3 +177,38 @@ Accepts `{ "prompt": "2 hours of chill lo-fi beats" }` (bearer token required). 
 2. **`spotify_serv.py`** -- uses the extracted `search_query` to fetch tracks from Spotify in batches (token caching with auto-refresh, graceful handling of 401 and empty responses).
 
 Returns `{ "ai_params": { ... }, "tracks": [ ... ] }` with the requested number of tracks.
+
+### Voice (`/voice`)
+
+Both endpoints require `Authorization: Bearer <access token>` and are rate limited per user.
+
+| Method | Endpoint | Description | Limit |
+|---|---|---|---|
+| POST | `/voice/transcribe` | Transcribe an audio chunk (`multipart/form-data`, field `audio`); returns `{ "text": "..." }` | 30/min |
+| POST | `/voice/agent` | Turn a phrase into app actions; accepts `{ "text": "..." }` | 20/min |
+
+`/voice/transcribe` returns an empty text for chunks under 5 KB and on Groq errors.
+
+`/voice/agent` returns a list of actions for the frontend to run:
+
+```json
+{ "actions": [ { "name": "next_track", "args": {} }, { "name": "favorite", "args": {} } ] }
+```
+
+Available actions: `play` (`query`), `pause`, `next_track`, `previous_track`, `favorite`, `unfavorite`, `toggle_record`, `set_mood` (`mood_id`: `chill` / `party` / `focus` / `dark`), `generate_playlist` (`prompt`). An empty list means nothing was requested.
+
+The model tends to return one tool call per reply, so `vocali_agent.py` confirms each call and asks again until no more tools are called (at most 5 steps). The agent only chooses actions; it does not execute anything on the server.
+
+## Deployment (Render)
+
+- **Web service:** Docker runtime, root directory empty, `./Dockerfile`. Auto-deploys on every push to `main`.
+- **Database:** Render PostgreSQL in the same region as the web service. Use its Internal Database URL with the scheme changed to `postgresql+asyncpg://` as `DATABASE_URL`.
+- **Environment:** set all variables from the table above in the service's Environment tab (`.env` is excluded from the image by `.dockerignore`).
+- **Health check path:** `/docs` (there is no `/healthz` route).
+- When an API contract changes, deploy the backend first, then the frontend.
+
+## Known Limitations
+
+- Uploaded files are stored in `uploads/` inside the container. On Render this disk is wiped on every deploy, so old recordings return 404; use external storage or a Render Disk to keep them.
+- Access tokens expire after `ACCESS_TOKEN_EXPIRE_MINUTES`. A refresh token is issued on sign-in, but there is no refresh endpoint yet, so protected routes return 401 until the user signs in again.
+- Rate limit counters live in process memory: they reset on restart and are not shared between instances.
