@@ -12,15 +12,23 @@ AGENT_LIMIT_PER_MINUTE = 20
 TRANSCRIBE_LIMIT_PER_MINUTE = 30
 
 
+class AppState(BaseModel):
+    playing: str | None = None
+    recording: bool = False
+    mood: str | None = None
+
+
 class AgentRequest(BaseModel):
     text: str
+    state: AppState = AppState()
 
 
 @router.post("/agent")
 async def voice_agent(request: AgentRequest, user: User = Depends(require_user)):
     """Turn a free-form voice phrase into a list of app actions."""
     check_rate_limit(f"agent:{user.id}", AGENT_LIMIT_PER_MINUTE)
-    return {"actions": await run_agent(request.text)}
+    actions, reply = await run_agent(request.text, request.state.model_dump())
+    return {"actions": actions, "reply": reply}
 
 
 @router.post("/transcribe")
@@ -39,5 +47,5 @@ async def transcribe_voice_command(
         return {"text": text}
     except Exception as e:
         print(f"Transcription error (non-fatal): {e}")
-        
+
         return {"text": ""}

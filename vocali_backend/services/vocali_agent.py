@@ -35,9 +35,20 @@ TOOLS = [
 
 SYSTEM = (
     "You control a music app by voice. The user may speak any language. "
-    "Text comes from speech recognition in 3-second chunks, so words may be cut "
-    "or misheard (e.g. 'следовать' may mean 'следующую'). "
-    "Call the tools that fulfil the request. If nothing is clearly requested, call no tools."
+    "Text comes from speech recognition, so words may be misheard "
+    "(e.g. 'следовать' may mean 'следующую'). "
+    "Each request includes the current app state as JSON. "
+    "toggle_record flips recording on/off: call it only if the requested state "
+    "differs from the current one. "
+    "next_track, previous_track, favorite and unfavorite need a playing track. "
+    "Call the tools that fulfil the request. If nothing should be done, call no tools "
+    "and reply with one short sentence explaining why. "
+    "Always reply in the same language as the user's phrase, "
+    "even after calling tools. "
+    "Short remarks about the current music (e.g. 'это надоело', 'too loud', "
+    "'I love this one') are requests to the app. "
+    "If the text is clearly not addressed to the app (song lyrics, background "
+    "conversation, TV), call no tools and return an empty reply."
 )
 
 MAX_STEPS = 5
@@ -53,28 +64,37 @@ async def ask_llm(client: httpx.AsyncClient, messages: list[dict]) -> dict:
     return response.json()["choices"][0]["message"]
 
 
-async def run_agent(text: str) -> list[dict]:
-    """Return the list of actions the LLM chose for a voice phrase.
+async def run_agent(text: str, state: dict) -> tuple[list[dict], str]:
+    """Return the actions the LLM chose for a voice phrase and its text reply.
 
     The model often emits one tool call per reply, so we confirm each call
     and ask again until it stops calling tools.
     """
     messages = [
         {"role": "system", "content": SYSTEM},
-        {"role": "user", "content": text},
+        {
+            "role": "user",
+            "content": f"App state: {json.dumps(state)}\nUser said: {text}",
+        },
     ]
     actions = []
+    reply = ""
     async with httpx.AsyncClient(timeout=30) as client:
         for _ in range(MAX_STEPS):
             message = await ask_llm(client, messages)
             calls = message.get("tool_calls") or []
             if not calls:
+                reply = message.get("content") or ""
                 break
             messages.append(message)
             for call in calls:
-                actions.append({
-                    "name": call["function"]["name"],
-                    "args": json.loads(call["function"]["arguments"] or "{}"),
-                })
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": "done"})
-    return actions
+                actions.append(
+                    {
+                        "name": call["function"]["name"],
+                        "args": json.loads(call["function"]["arguments"] or "{}"),
+                    }
+                )
+                messages.append(
+                    {"role": "tool", "tool_call_id": call["id"], "content": "done"}
+                )
+    return actions, reply
