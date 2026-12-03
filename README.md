@@ -187,7 +187,7 @@ The logic lives in `playlist_service.py`, shared with the MCP `generate_playlist
 1. **`ai_service.py`** -- sends the prompt to OpenRouter (`openai/gpt-oss-120b`) which extracts `genre`, `bpm_hint`, `duration_minutes`, `tracks_needed`, and a `search_query`. The AI response is parsed as JSON.
 2. **`spotify_serv.py`** -- uses the extracted `search_query` to fetch tracks from Spotify in batches (token caching with auto-refresh, graceful handling of 401 and empty responses).
 
-Returns `{ "ai_params": { ... }, "tracks": [ ... ] }` with the requested number of tracks.
+Returns `{ "ai_params": { ... }, "tracks": [ ... ] }`. Tracks are added until their total length reaches `duration_minutes` (or `tracks_needed` x 3 min when no duration is given); duplicates and tracks over 10 minutes are skipped, and at most 15 search pages are read.
 
 ### Voice (`/voice`)
 
