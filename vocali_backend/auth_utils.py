@@ -18,6 +18,8 @@ ALGORITHM = os.getenv("ALGORITHM", "HS256")
 SECRET_KEY = os.getenv("SECRET_KEY")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 15))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", 7))
+MCP_TOKEN_EXPIRE_DAYS = 30
+
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -48,12 +50,19 @@ def create_refresh_token(sub: str):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
+def create_mcp_token(sub: str) -> str:
+    """Long-lived token for AI clients connecting to the MCP server."""
+    expire = datetime.utcnow() + timedelta(days=MCP_TOKEN_EXPIRE_DAYS)
+    to_encode = {"sub": sub, "exp": expire, "type": "mcp"}
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
 
 async def get_current_user(token: str, session: AsyncSession = Depends(get_session)):
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
-        if email is None:
+        if email is None or payload.get("type") != "access":
             return None
     except JWTError:
         return None

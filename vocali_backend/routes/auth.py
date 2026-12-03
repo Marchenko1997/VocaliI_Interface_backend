@@ -11,7 +11,7 @@ from ..security import security
 from fastapi.security import  HTTPAuthorizationCredentials
 from ..services.email_service import send_confirmation_email
 from fastapi import BackgroundTasks
-
+from ..security import require_user
 router = APIRouter()
 
 
@@ -194,3 +194,8 @@ async def get_profile(
     user_out = user_to_out(user, access_token, auth_time)
     return {"user": user_out}
 
+
+@router.post("/mcp-token")
+async def get_mcp_token(user: User = Depends(require_user)):
+    """Issue a long-lived token for connecting an AI client to the MCP server."""
+    return {"mcpToken": create_mcp_token(user.email), "expiresInDays": MCP_TOKEN_EXPIRE_DAYS}
