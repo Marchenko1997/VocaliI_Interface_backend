@@ -9,7 +9,7 @@ REST API and MCP server for the Vocali audio platform -- handles user authentica
 - **Password reset** -- forgot/confirm password flow with email codes
 - **Audio management** -- upload, list (paginated), delete audio files per user
 - **Spotify integration** -- search tracks via Spotify Web API (client credentials)
-- **AI playlist generation** -- natural language prompt to curated Spotify track list via OpenRouter
+- **AI playlist generation** -- natural language prompt to a list of full-length, royalty-free Jamendo tracks via OpenRouter
 - **Voice transcription** -- short audio chunks to text via Groq Whisper (`whisper-large-v3`)
 - **AI voice agent** -- free-form voice phrase to a list of app actions via LLM tool calling
 - **MCP server** -- AI clients (Claude Code, Claude Desktop, MCP Inspector) can search tracks, build playlists, list recordings and look up artists over the Model Context Protocol
@@ -29,6 +29,7 @@ REST API and MCP server for the Vocali audio platform -- handles user authentica
 | Validation | Pydantic v2 |
 | Email | Brevo API (sib-api-v3-sdk) + Jinja2 templates |
 | Spotify | httpx (async HTTP client) |
+| Playlist tracks | Jamendo API (Creative Commons music, full-length MP3 streams) |
 | AI | OpenRouter API (openai/gpt-oss-120b), tool calling for the voice agent |
 | Speech-to-text | Groq API (whisper-large-v3) |
 | MCP | Official MCP Python SDK (`mcp` 2.x), Streamable HTTP |
@@ -63,6 +64,7 @@ vocali_backend/
     vocali_agent.py    # Voice agent: tool definitions and tool-calling loop
     playlist_service.py# AI playlist building shared by /ai/playlist and MCP
     deezer_service.py  # Deezer artist info for MCP
+    jamendo_service.py # Jamendo track search by tags for AI playlists
   templates/
     confirmation.html  # Email verification template
     reset_password.html# Password reset template
@@ -140,6 +142,7 @@ The dev override mounts `vocali_backend/` into the container and runs uvicorn wi
 | `SPOTIFY_CLIENT_ID` | Spotify app client ID |
 | `SPOTIFY_CLIENT_SECRET` | Spotify app client secret |
 | `OPENROUTER_API_KEY` | OpenRouter API key for AI playlist generation and the voice agent |
+| `JAMENDO_CLIENT_ID` | Jamendo API client ID for AI playlist tracks (free at devportal.jamendo.com; the client secret is not needed) |
 | `GROQ_API_KEY` | Groq API key for Whisper voice transcription |
 
 ## API Endpoints
@@ -181,14 +184,14 @@ Protected REST routes accept only access tokens; refresh and MCP tokens get 401.
 |---|---|---|
 | POST | `/ai/playlist` | Generate a playlist from a natural language prompt |
 
-Accepts `{ "prompt": "2 hours of chill lo-fi beats" }` (bearer token required). The request flows through two services:
+Accepts `{ "prompt": "2 hours of chill lo-fi beats" }` (bearer token required). The logic lives in `playlist_service.py`, shared with the MCP `generate_playlist` tool. A playlist with tracks is saved to the user's library and its id is returned as `playlist_id`:
 
-The logic lives in `playlist_service.py`, shared with the MCP `generate_playlist` tool. A playlist with tracks is saved to the user's library and its id is returned as `playlist_id`:
+1. **`ai_service.py`** -- sends the prompt to OpenRouter (`openai/gpt-oss-120b`) which extracts `genre`, `bpm_hint`, `duration_minutes`, `tracks_needed`, `search_query` and 1-3 Jamendo `tags` (genre, instrument or mood, e.g. `["lofi", "relaxing"]`). The AI response is parsed as JSON.
+2. **`jamendo_service.py`** -- fetches the most popular Jamendo tracks matching all tags, 50 per page; when none match, it retries with the main tag only.
 
-1. **`ai_service.py`** -- sends the prompt to OpenRouter (`openai/gpt-oss-120b`) which extracts `genre`, `bpm_hint`, `duration_minutes`, `tracks_needed`, and a `search_query`. The AI response is parsed as JSON.
-2. **`spotify_serv.py`** -- uses the extracted `search_query` to fetch tracks from Spotify in batches (token caching with auto-refresh, graceful handling of 401 and empty responses).
+Returns `{ "ai_params": { ... }, "tracks": [ ... ] }`. Tracks are added until their total length reaches `duration_minutes` (or `tracks_needed` x 3 min when no duration is given); duplicates and tracks over 10 minutes are skipped, and at most 5 pages are read.
 
-Returns `{ "ai_params": { ... }, "tracks": [ ... ] }`. Tracks are added until their total length reaches `duration_minutes` (or `tracks_needed` x 3 min when no duration is given); duplicates and tracks over 10 minutes are skipped, and at most 15 search pages are read.
+Each Jamendo track has the usual fields plus `stream_url` (full-length MP3, CORS enabled), `source: "jamendo"` and `license_url` (Creative Commons; credit the artist when playing). Playlists saved before the switch keep their Spotify tracks.
 
 ### Playlists (`/playlists`)
 
@@ -228,7 +231,7 @@ The backend is also an MCP server at `/mcp` (Streamable HTTP, stateless, JSON re
 | Tool | Description |
 |---|---|
 | `search_tracks` | Search Spotify tracks (`query`, `limit` up to 10) |
-| `generate_playlist` | Build a playlist from a free-form prompt and save it to the user's library (same logic as `/ai/playlist`) |
+| `generate_playlist` | Build a playlist of full-length Jamendo tracks from a free-form prompt and save it to the user's library (same logic as `/ai/playlist`) |
 | `list_playlists` | List the user's saved playlists, newest first |
 | `list_recordings` | List the signed-in user's recordings, newest first |
 | `get_artist_info` | Deezer fans, albums, top tracks and similar artists |

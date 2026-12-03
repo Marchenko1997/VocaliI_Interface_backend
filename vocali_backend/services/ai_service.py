@@ -24,13 +24,16 @@ IMPORTANT: Calculate tracks_needed based on duration (average track = 3 minutes)
 
 For search_query: use genre + mood keywords in English, never use the word 'playlist'.
 
+For tags: 1 to 3 lowercase single-word Jamendo tags, most important first. Use genres (jazz, rock, pop, electronic, hiphop, lofi, classical, ambient, metal, reggae, folk, blues, house, techno, chillout), instruments (piano, guitar, violin) or moods (relaxing, peaceful, soft, energetic, upbeat, happy, sad, melancholic, romantic, dark, epic). Use only these mood words; for calm or study music use relaxing or peaceful.
+
 Return exactly this JSON:
 {
   "search_query": "spotify search string",
   "genre": "detected genre",
   "bpm_hint": "slow/medium/fast",
   "duration_minutes": 120,
-  "tracks_needed": 40
+  "tracks_needed": 40,
+  "tags": ["jazz", "relaxing"]
 }"""
                     },
                     {"role": "user", "content": prompt}

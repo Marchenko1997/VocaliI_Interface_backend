@@ -63,7 +63,7 @@ async def search_tracks(query: str, limit: int = 10) -> list[dict]:
 
 @mcp.tool()
 async def generate_playlist(prompt: str) -> dict:
-    """Build a playlist of real Spotify tracks from a free-form request, e.g. 'calm jazz for 30 minutes', and save it to the user's Vocali library."""
+    """Build a playlist of full-length royalty-free Jamendo tracks from a free-form request, e.g. 'calm jazz for 30 minutes', and save it to the user's Vocali library."""
     async with async_session() as session:
         return await create_playlist(session, await current_user_id(session), prompt)
 
