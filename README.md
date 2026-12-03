@@ -1,6 +1,6 @@
 # Vocali Backend
 
-REST API for the Vocali audio platform -- handles user authentication, audio file management, Spotify track search, voice command transcription, and an AI voice agent. Built with FastAPI and PostgreSQL.
+REST API and MCP server for the Vocali audio platform -- handles user authentication, audio file management, Spotify track search, voice command transcription, an AI voice agent, and tools for AI clients over the Model Context Protocol. Built with FastAPI and PostgreSQL.
 
 ## Features
 
@@ -12,6 +12,7 @@ REST API for the Vocali audio platform -- handles user authentication, audio fil
 - **AI playlist generation** -- natural language prompt to curated Spotify track list via OpenRouter
 - **Voice transcription** -- short audio chunks to text via Groq Whisper (`whisper-large-v3`)
 - **AI voice agent** -- free-form voice phrase to a list of app actions via LLM tool calling
+- **MCP server** -- AI clients (Claude Code, Claude Desktop, MCP Inspector) can search tracks, build playlists, list recordings and look up artists over the Model Context Protocol
 - **Protected AI routes** -- voice and AI endpoints require a bearer token and are rate limited per user
 - **Async everywhere** -- async database access with SQLAlchemy + asyncpg
 
@@ -30,6 +31,8 @@ REST API for the Vocali audio platform -- handles user authentication, audio fil
 | Spotify | httpx (async HTTP client) |
 | AI | OpenRouter API (openai/gpt-oss-120b), tool calling for the voice agent |
 | Speech-to-text | Groq API (whisper-large-v3) |
+| MCP | Official MCP Python SDK (`mcp` 2.x), Streamable HTTP |
+| Artist data | Deezer API (MCP `get_artist_info`) |
 | Containerization | Docker + Docker Compose |
 | Hosting | Render (web service + PostgreSQL) |
 
@@ -44,6 +47,7 @@ vocali_backend/
   auth_utils.py        # Password hashing, JWT creation, user helpers
   security.py          # HTTPBearer and require_user dependency (401 on bad token)
   rate_limit.py        # In-memory per-user rate limiter (429 when exceeded)
+  mcp_server.py        # MCP server: token verifier and tools, mounted at /mcp
   routes/
     auth.py            # Auth endpoints (signup, signin, confirm, reset)
     audio.py           # Audio file endpoints (upload, list, delete)
@@ -56,6 +60,8 @@ vocali_backend/
     ai_service.py      # OpenRouter AI intent parsing
     whisper_service.py # Groq Whisper transcription
     vocali_agent.py    # Voice agent: tool definitions and tool-calling loop
+    playlist_service.py# AI playlist building shared by /ai/playlist and MCP
+    deezer_service.py  # Deezer artist info for MCP
   templates/
     confirmation.html  # Email verification template
     reset_password.html# Password reset template
@@ -149,6 +155,9 @@ The dev override mounts `vocali_backend/` into the container and runs uvicorn wi
 | POST | `/auth/confirm-forgot-password` | Reset password with code |
 | POST | `/auth/logout` | Logout (bearer token required) |
 | GET | `/auth/me` | Get current user profile |
+| POST | `/auth/mcp-token` | Issue a 30-day MCP token (bearer access token required) |
+
+Protected REST routes accept only access tokens; refresh and MCP tokens get 401.
 
 ### Audio (`/audio`)
 
@@ -172,6 +181,8 @@ The dev override mounts `vocali_backend/` into the container and runs uvicorn wi
 | POST | `/ai/playlist` | Generate a playlist from a natural language prompt |
 
 Accepts `{ "prompt": "2 hours of chill lo-fi beats" }` (bearer token required). The request flows through two services:
+
+The logic lives in `playlist_service.py`, shared with the MCP `generate_playlist` tool:
 
 1. **`ai_service.py`** -- sends the prompt to OpenRouter (`openai/gpt-oss-120b`) which extracts `genre`, `bpm_hint`, `duration_minutes`, `tracks_needed`, and a `search_query`. The AI response is parsed as JSON.
 2. **`spotify_serv.py`** -- uses the extracted `search_query` to fetch tracks from Spotify in batches (token caching with auto-refresh, graceful handling of 401 and empty responses).
@@ -199,6 +210,29 @@ Available actions: `play` (`query`), `pause`, `next_track`, `previous_track`, `f
 
 The model tends to return one tool call per reply, so `vocali_agent.py` confirms each call and asks again until no more tools are called (at most 5 steps). The agent only chooses actions; it does not execute anything on the server.
 
+## MCP Server
+
+The backend is also an MCP server at `/mcp` (Streamable HTTP, stateless, JSON responses), built with the official MCP Python SDK and mounted into the FastAPI app.
+
+| Tool | Description |
+|---|---|
+| `search_tracks` | Search Spotify tracks (`query`, `limit` up to 10) |
+| `generate_playlist` | Build a playlist from a free-form prompt (same logic as `/ai/playlist`) |
+| `list_recordings` | List the signed-in user's recordings, newest first |
+| `get_artist_info` | Deezer fans, albums, top tracks and similar artists |
+
+**Auth.** `/mcp` accepts only MCP tokens of active, verified users. Get one with `POST /auth/mcp-token` and send it as `Authorization: Bearer <mcpToken>`. Tools act on behalf of the token's user, so `list_recordings` returns only that user's files.
+
+**Connect Claude Code:**
+
+```bash
+claude mcp add --transport http vocali https://<backend-url>/mcp --header "Authorization: Bearer <mcpToken>"
+```
+
+**Debug with MCP Inspector:** run `npx @modelcontextprotocol/inspector`, add a Streamable HTTP server with the `/mcp` URL and an `Authorization` custom header.
+
+The SDK's Host header check (DNS rebinding protection) is turned off so the server works behind the Render domain; every request still needs a valid MCP token.
+
 ## Deployment (Render)
 
 - **Web service:** Docker runtime, root directory empty, `./Dockerfile`. Auto-deploys on every push to `main`.
@@ -212,3 +246,5 @@ The model tends to return one tool call per reply, so `vocali_agent.py` confirms
 - Uploaded files are stored in `uploads/` inside the container. On Render this disk is wiped on every deploy, so old recordings return 404; use external storage or a Render Disk to keep them.
 - Access tokens expire after `ACCESS_TOKEN_EXPIRE_MINUTES`. A refresh token is issued on sign-in, but there is no refresh endpoint yet, so protected routes return 401 until the user signs in again.
 - Rate limit counters live in process memory: they reset on restart and are not shared between instances.
+- MCP tokens cannot be revoked one by one before they expire (30 days); changing `SECRET_KEY` invalidates all tokens.
+- MCP tools are not rate limited yet, and recording durations are stored as 0 because uploads do not measure them.

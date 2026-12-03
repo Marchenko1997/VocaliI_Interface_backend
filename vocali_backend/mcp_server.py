@@ -10,6 +10,7 @@ from .database import async_session
 from .models import AudioFile, User
 from .services import deezer_service, spotify_serv
 from .services.playlist_service import build_playlist, to_track
+from mcp.server.transport_security import TransportSecuritySettings
 
 
 class VocaliTokenVerifier:
@@ -91,4 +92,9 @@ async def get_artist_info(name: str) -> dict | None:
     return await deezer_service.get_artist_info(name)
 
 
-mcp_app = mcp.streamable_http_app(stateless_http=True, json_response=True)
+mcp_app = mcp.streamable_http_app(
+    stateless_http=True,
+    json_response=True,
+    # Host check guards unauthenticated local servers; /mcp requires a bearer token.
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+)
