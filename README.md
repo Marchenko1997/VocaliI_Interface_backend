@@ -41,7 +41,7 @@ REST API and MCP server for the Vocali audio platform -- handles user authentica
 ```
 vocali_backend/
   main.py              # FastAPI app, middleware, router registration
-  models.py            # SQLAlchemy models (User, AudioFile)
+  models.py            # SQLAlchemy models (User, AudioFile, Playlist)
   schemas.py           # Pydantic request/response schemas
   database.py          # Async engine and session factory
   auth_utils.py        # Password hashing, JWT creation, user helpers
@@ -54,6 +54,7 @@ vocali_backend/
     spotify.py         # Spotify search and artist image endpoints
     ai.py              # AI playlist generation endpoint
     voice.py           # Voice transcription and voice agent endpoints
+    playlists.py       # Saved playlists: list, get, delete
   services/
     email_service.py   # Brevo transactional email sender
     spotify_serv.py    # Spotify token caching and track search
@@ -182,12 +183,22 @@ Protected REST routes accept only access tokens; refresh and MCP tokens get 401.
 
 Accepts `{ "prompt": "2 hours of chill lo-fi beats" }` (bearer token required). The request flows through two services:
 
-The logic lives in `playlist_service.py`, shared with the MCP `generate_playlist` tool:
+The logic lives in `playlist_service.py`, shared with the MCP `generate_playlist` tool. A playlist with tracks is saved to the user's library and its id is returned as `playlist_id`:
 
 1. **`ai_service.py`** -- sends the prompt to OpenRouter (`openai/gpt-oss-120b`) which extracts `genre`, `bpm_hint`, `duration_minutes`, `tracks_needed`, and a `search_query`. The AI response is parsed as JSON.
 2. **`spotify_serv.py`** -- uses the extracted `search_query` to fetch tracks from Spotify in batches (token caching with auto-refresh, graceful handling of 401 and empty responses).
 
 Returns `{ "ai_params": { ... }, "tracks": [ ... ] }`. Tracks are added until their total length reaches `duration_minutes` (or `tracks_needed` x 3 min when no duration is given); duplicates and tracks over 10 minutes are skipped, and at most 15 search pages are read.
+
+### Playlists (`/playlists`)
+
+Saved AI playlists of the signed-in user (bearer token required). Another user's playlist returns 404.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/playlists` | List playlists, newest first (`id`, `title`, `track_count`, `total_minutes`, `created_at`) |
+| GET | `/playlists/{id}` | One playlist with its `tracks` |
+| DELETE | `/playlists/{id}` | Delete a playlist |
 
 ### Voice (`/voice`)
 
@@ -217,7 +228,8 @@ The backend is also an MCP server at `/mcp` (Streamable HTTP, stateless, JSON re
 | Tool | Description |
 |---|---|
 | `search_tracks` | Search Spotify tracks (`query`, `limit` up to 10) |
-| `generate_playlist` | Build a playlist from a free-form prompt (same logic as `/ai/playlist`) |
+| `generate_playlist` | Build a playlist from a free-form prompt and save it to the user's library (same logic as `/ai/playlist`) |
+| `list_playlists` | List the user's saved playlists, newest first |
 | `list_recordings` | List the signed-in user's recordings, newest first |
 | `get_artist_info` | Deezer fans, albums, top tracks and similar artists |
 

@@ -13,7 +13,7 @@ from .routes.spotify import router as spotify_router
 from .routes.ai import router as ai_router
 from .routes.voice import router as voice_router
 from .mcp_server import mcp, mcp_app
-
+from .routes.playlists import router as playlists_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -32,12 +32,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
 app.include_router(audio_router, prefix="/audio", tags=["audio"])
 app.include_router(spotify_router, prefix="/spotify", tags=["spotify"])
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
 app.include_router(voice_router, prefix="/voice", tags=["voice"])
+app.include_router(playlists_router, prefix="/playlists", tags=["playlists"])
 app.mount("/", mcp_app)
 
 if __name__ == "__main__":

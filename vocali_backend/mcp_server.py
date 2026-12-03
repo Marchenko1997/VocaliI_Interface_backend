@@ -7,9 +7,9 @@ from sqlalchemy import select
 
 from .auth_utils import ALGORITHM, SECRET_KEY
 from .database import async_session
-from .models import AudioFile, User
+from .models import AudioFile, Playlist, User
 from .services import deezer_service, spotify_serv
-from .services.playlist_service import build_playlist, to_track
+from .services.playlist_service import create_playlist, playlist_summary, to_track
 from mcp.server.transport_security import TransportSecuritySettings
 
 
@@ -47,6 +47,13 @@ mcp = MCPServer(
 )
 
 
+async def current_user_id(session) -> int:
+    """Id of the user who owns the MCP token of this request."""
+    email = get_access_token().subject
+    result = await session.execute(select(User.id).where(User.email == email))
+    return result.scalar_one()
+
+
 @mcp.tool()
 async def search_tracks(query: str, limit: int = 10) -> list[dict]:
     """Search Spotify tracks by song, artist or mood. Returns up to 10 tracks."""
@@ -56,8 +63,21 @@ async def search_tracks(query: str, limit: int = 10) -> list[dict]:
 
 @mcp.tool()
 async def generate_playlist(prompt: str) -> dict:
-    """Build a playlist of real Spotify tracks from a free-form request, e.g. 'calm jazz for 30 minutes'."""
-    return await build_playlist(prompt)
+    """Build a playlist of real Spotify tracks from a free-form request, e.g. 'calm jazz for 30 minutes', and save it to the user's Vocali library."""
+    async with async_session() as session:
+        return await create_playlist(session, await current_user_id(session), prompt)
+
+
+@mcp.tool()
+async def list_playlists() -> list[dict]:
+    """List playlists saved in the user's Vocali library, newest first."""
+    async with async_session() as session:
+        result = await session.execute(
+            select(Playlist)
+            .where(Playlist.user_id == await current_user_id(session))
+            .order_by(Playlist.created_at.desc())
+        )
+        return [playlist_summary(p) for p in result.scalars()]
 
 
 @mcp.tool()

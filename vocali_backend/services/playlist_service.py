@@ -1,5 +1,8 @@
 from .ai_service import parse_playlist_intent
 from .spotify_serv import search_tracks
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import Playlist
 
 BATCH_SIZE = 10
 MAX_PAGES = 15
@@ -57,3 +60,27 @@ async def build_playlist(prompt: str) -> dict:
     search_query = ai_params.get("search_query", prompt)
     tracks = await collect_tracks(search_query, target_ms(ai_params))
     return {"ai_params": ai_params, "tracks": tracks}
+
+
+def playlist_summary(playlist: Playlist) -> dict:
+    """Short playlist info for lists, without the tracks."""
+    total_ms = sum(t["duration_ms"] for t in playlist.tracks)
+    return {
+        "id": playlist.id,
+        "title": playlist.title,
+        "track_count": len(playlist.tracks),
+        "total_minutes": round(total_ms / 60_000),
+        "created_at": playlist.created_at.isoformat(),
+    }
+
+
+async def create_playlist(session: AsyncSession, user_id: int, prompt: str) -> dict:
+    """Build a playlist from the prompt and save it to the user's library when it has tracks."""
+    result = await build_playlist(prompt)
+    if not result["tracks"]:
+        return {**result, "playlist_id": None}
+
+    playlist = Playlist(user_id=user_id, title=prompt, tracks=result["tracks"])
+    session.add(playlist)
+    await session.commit()
+    return {**result, "playlist_id": playlist.id}
